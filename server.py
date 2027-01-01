@@ -1,8 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from brain.llm import think
-from hands.pc_actions import execute_pc_action
+from llm import think
 
 app = FastAPI()
 
@@ -21,6 +20,8 @@ class RequestData(BaseModel):
 def ask(req: RequestData):
     decision = think(req.text)
     if decision["type"] == "action" and req.execute_on == "pc":
+        from pc_actions import execute_pc_action
+
         reply = execute_pc_action(decision["tool"], decision["args"])
         return {"type": "speech", "reply": reply}
     return decision
