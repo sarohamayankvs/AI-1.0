@@ -29,7 +29,7 @@ def find_contact_number(name: str):
         for row in csv.DictReader(f):
             full_name = f"{row.get('First Name', '')} {row.get('Last Name', '')}".lower()
             if name in full_name:
-                raw = row.get("Phone 1 - Value", "").split(":::").strip()
+                raw = row.get("Phone 1 - Value", "").split(":::")[0].strip()
                 digits = re.sub(r"[^\d+]", "", raw)
                 if len(digits) == 10 and not digits.startswith("+"):
                     digits = "+91" + digits

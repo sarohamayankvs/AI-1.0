@@ -59,7 +59,7 @@ def warmup():
 
 def _call_groq(api_key: str, model: str, messages: list) -> str:
     req = urllib.request.Request(
-        "https://groq.com",
+        "https://api.groq.com/openai/v1/chat/completions",
         data=json.dumps({
             "model": model,
             "messages": messages,
@@ -72,7 +72,10 @@ def _call_groq(api_key: str, model: str, messages: list) -> str:
         return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
 
 def _call_gemini(api_key: str, messages: list) -> str:
-    url = f"https://googleapis.com{apiKey}"
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.0-flash:generateContent?key={api_key}"
+    )
     prompt_text = "\n".join([f"{m['role'].upper()}: {m['content']}" for m in messages])
     req = urllib.request.Request(
         url,

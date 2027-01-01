@@ -1,8 +1,8 @@
 import os
-from brain.llm import think, warmup  
-from hands.pc_actions import execute_pc_action
-from head.ear import get_voice_input
-from head.speak import speak
+from llm import think, warmup
+from pc_actions import execute_pc_action
+from ear import get_voice_input
+from speak import speak
 
 
 def run_jarvis():
