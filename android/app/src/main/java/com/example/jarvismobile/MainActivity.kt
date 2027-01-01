@@ -71,7 +71,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         aiKey = EditText(this).apply {
             hint = "Groq (gsk_...) or Gemini (AIza...) API Key"
-            singleLine = true
+            setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(preferences.getString("ai_key", ""))
             imeOptions = EditorInfo.IME_ACTION_DONE
@@ -81,8 +81,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         picovoiceKey = EditText(this).apply {
             hint = "Picovoice AccessKey for Jarvis wake word"
-            singleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+          inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(preferences.getString("picovoice_key", ""))
             imeOptions = EditorInfo.IME_ACTION_DONE
         }
