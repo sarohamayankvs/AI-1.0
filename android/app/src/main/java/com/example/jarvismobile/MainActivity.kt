@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.graphics.Color
 import android.view.Gravity
 import android.text.InputType
 import android.text.TextWatcher
@@ -21,6 +22,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -36,17 +38,20 @@ import java.util.concurrent.Executors
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private lateinit var aiKey: EditText
-    private lateinit var picovoiceKey: EditText
     private lateinit var message: EditText
     private lateinit var transcript: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var status: TextView
+    private lateinit var geminiStatus: TextView
+    private lateinit var verifyKeyProgress: ProgressBar
+    private lateinit var verifyKeyButton: Button
     private lateinit var fullControlButton: Button
     private lateinit var drivingButton: Button
     private lateinit var tts: TextToSpeech
     private var ttsReady = false
     private var pendingVoiceInput = false
     private var pendingPhoneAction: Pair<String, String>? = null
+    private var verifyingKey = false
     private val chatHistory = mutableListOf<Pair<String, String>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,24 +75,43 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(status)
 
         aiKey = EditText(this).apply {
-            hint = "Groq (gsk_...) or Gemini (AIza...) API Key"
+            hint = "Groq or Gemini API key (including AQ. keys)"
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(preferences.getString("ai_key", ""))
             imeOptions = EditorInfo.IME_ACTION_DONE
         }
-        persistEditText(aiKey, "ai_key")
+        persistEditText(aiKey, "ai_key") {
+            preferences.edit().putBoolean("gemini_connected", false).apply()
+            if (aiKey.text.toString().trim().isEmpty()) {
+                showGeminiStatus("● Not Configured", Color.GRAY)
+            } else {
+                showGeminiStatus("● Gemini key not verified", Color.GRAY)
+            }
+        }
         root.addView(aiKey)
 
-        picovoiceKey = EditText(this).apply {
-            hint = "Picovoice AccessKey for Jarvis wake word"
-            setSingleLine(true)
-          inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(preferences.getString("picovoice_key", ""))
-            imeOptions = EditorInfo.IME_ACTION_DONE
+        val verifyControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        persistEditText(picovoiceKey, "picovoice_key")
-        root.addView(picovoiceKey)
+        verifyKeyButton = Button(this).apply {
+            text = "Save & Verify Key"
+            setOnClickListener { verifyGeminiKey() }
+        }
+        verifyControls.addView(verifyKeyButton)
+        verifyKeyProgress = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = ProgressBar.GONE
+        }
+        verifyControls.addView(verifyKeyProgress)
+        root.addView(verifyControls)
+        geminiStatus = TextView(this).apply {
+            textSize = 14f
+            setPadding(0, 3, 0, 8)
+        }
+        root.addView(geminiStatus)
+        renderSavedGeminiStatus()
 
         val topControls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -150,6 +174,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setContentView(root)
         updateFullControlButton()
         updateDrivingButton()
+        updateWakeStatus("Offline wake-word service; add sherpa-onnx models to enable")
         addMessage("Jarvis", "Ready. Ask me by voice or text; cloud replies need an API key.")
         if (!intent.getBooleanExtra(EXTRA_AUTO_LISTEN, false) &&
             shouldStartWakeWordAutomatically()
@@ -159,7 +184,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (!intent.getBooleanExtra(EXTRA_AUTO_LISTEN, false)) {
             requestBatteryOptimizationExemptionOnce()
         }
-        handleAutoListen(intent)
+        handleWakeIntent(intent)
     }
 
     override fun onInit(result: Int) {
@@ -190,24 +215,123 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleAutoListen(intent)
+        handleWakeIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         updateFullControlButton()
         updateDrivingButton()
+        updateWakeStatus(
+            if (JarvisWakeWordService.isRunning) "Wake-word service active" else "Wake-word service stopped"
+        )
+        renderSavedGeminiStatus()
     }
 
-    private fun persistEditText(field: EditText, preferenceKey: String) {
+    private fun persistEditText(
+        field: EditText,
+        preferenceKey: String,
+        onChange: (() -> Unit)? = null
+    ) {
         val preferences = getSharedPreferences("jarvis", MODE_PRIVATE)
         field.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 preferences.edit().putString(preferenceKey, s?.toString()?.trim().orEmpty()).apply()
+                onChange?.invoke()
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
+    }
+
+    private fun renderSavedGeminiStatus() {
+        val preferences = getSharedPreferences("jarvis", MODE_PRIVATE)
+        val key = preferences.getString("ai_key", "").orEmpty().trim()
+        if (key.isBlank()) {
+            showGeminiStatus("● Not Configured", Color.GRAY)
+        } else if (preferences.getBoolean("gemini_connected", false)) {
+            showGeminiStatus("● Gemini Connected & Ready", Color.rgb(25, 135, 84))
+        } else {
+            showGeminiStatus("● Gemini key not verified", Color.GRAY)
+        }
+    }
+
+    private fun showGeminiStatus(text: String, color: Int) {
+        if (!::geminiStatus.isInitialized) return
+        geminiStatus.text = text
+        geminiStatus.setTextColor(color)
+    }
+
+    private fun verifyGeminiKey() {
+        val key = aiKey.text.toString().trim()
+        getSharedPreferences("jarvis", MODE_PRIVATE).edit()
+            .putString("ai_key", key)
+            .putBoolean("gemini_connected", false)
+            .apply()
+        if (key.isEmpty()) {
+            showGeminiStatus("● Not Configured — enter a Gemini API key", Color.RED)
+            return
+        }
+        verifyingKey = true
+        verifyKeyButton.isEnabled = false
+        aiKey.isEnabled = false
+        verifyKeyProgress.visibility = ProgressBar.VISIBLE
+        showGeminiStatus("Testing Gemini connection...", Color.DKGRAY)
+
+        val testBody = JSONObject()
+            .put("contents", org.json.JSONArray().put(
+                JSONObject().put("parts", org.json.JSONArray().put(
+                    JSONObject().put("text", "Reply with OK")
+                ))
+            ))
+        worker.execute {
+            try {
+                postJson(
+                    "https://generativelanguage.googleapis.com/v1beta/models/" +
+                        "gemini-2.5-flash:generateContent",
+                    testBody,
+                    mapOf("x-goog-api-key" to key)
+                )
+                getSharedPreferences("jarvis", MODE_PRIVATE).edit()
+                    .putBoolean("gemini_connected", true)
+                    .apply()
+                runOnUiThread {
+                    showGeminiStatus("● Gemini Connected & Ready", Color.rgb(25, 135, 84))
+                    finishKeyVerification()
+                }
+            } catch (error: Exception) {
+                getSharedPreferences("jarvis", MODE_PRIVATE).edit()
+                    .putBoolean("gemini_connected", false)
+                    .apply()
+                runOnUiThread {
+                    val message = when (error) {
+                        is HttpRequestException -> {
+                            val reason = when (error.statusCode) {
+                                400 -> "Bad request: check the API key and request"
+                                401 -> "Unauthorized: invalid API key"
+                                403 -> "Invalid key or API not enabled"
+                                else -> error.reason
+                            }
+                            "● Connection Failed (${error.statusCode}): $reason"
+                        }
+                        else -> "● Connection Failed: ${error.message ?: "Network unavailable"}"
+                    }
+                    showGeminiStatus(message, Color.RED)
+                    finishKeyVerification()
+                }
+            }
+        }
+    }
+
+    private fun finishKeyVerification() {
+        verifyingKey = false
+        verifyKeyButton.isEnabled = true
+        aiKey.isEnabled = true
+        verifyKeyProgress.visibility = ProgressBar.GONE
+    }
+
+    private fun updateWakeStatus(text: String) {
+        if (::status.isInitialized) status.text = text
     }
 
     private fun startVoiceInput() {
@@ -223,7 +347,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Jarvis")
         }
         try {
@@ -337,7 +461,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val response = try {
             when {
                 apiKey.startsWith("gsk_") -> callGroq(apiKey)
-                apiKey.startsWith("AIza") -> callGemini(apiKey)
+                apiKey.isNotBlank() -> callGemini(apiKey)
                 else -> offlineDecision(text)
             }
         } catch (_: Exception) {
@@ -367,7 +491,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val result = postJson(
             "https://api.groq.com/openai/v1/chat/completions",
             payload,
-            "Bearer $apiKey"
+            mapOf("Authorization" to "Bearer $apiKey")
         )
         return JSONObject(result.getJSONArray("choices")
             .getJSONObject(0)
@@ -395,8 +519,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 .put("responseMimeType", "application/json")
                 .put("temperature", 0.1))
         val url = "https://generativelanguage.googleapis.com/v1beta/models/" +
-            "gemini-2.0-flash:generateContent?key=${Uri.encode(apiKey)}"
-        val result = postJson(url, payload)
+            "gemini-2.5-flash:generateContent"
+        val result = postJson(url, payload, mapOf("x-goog-api-key" to apiKey))
         return JSONObject(result.getJSONArray("candidates")
             .getJSONObject(0)
             .getJSONObject("content")
@@ -405,14 +529,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .getString("text"))
     }
 
-    private fun postJson(url: String, payload: JSONObject, authorization: String? = null): JSONObject {
+    private fun postJson(
+        url: String,
+        payload: JSONObject,
+        headers: Map<String, String> = emptyMap()
+    ): JSONObject {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 12_000
             readTimeout = 45_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (authorization != null) setRequestProperty("Authorization", authorization)
+            headers.forEach { (name, value) -> setRequestProperty(name, value) }
         }
         try {
             connection.outputStream.use {
@@ -421,7 +549,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) throw IllegalStateException("AI request failed (HTTP $code)")
+            if (code !in 200..299) {
+                val reason = try {
+                    JSONObject(body).optJSONObject("error")?.optString("message")
+                        ?.takeIf { it.isNotBlank() }
+                } catch (_: Exception) {
+                    null
+                }
+                throw HttpRequestException(code, reason ?: body.take(240).ifBlank { "Request failed" })
+            }
             return JSONObject(body)
         } finally {
             connection.disconnect()
@@ -478,8 +614,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun handleAutoListen(launchIntent: Intent?) {
-        if (launchIntent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
+    private fun handleWakeIntent(launchIntent: Intent?) {
+        if (launchIntent?.hasExtra(EXTRA_WAKE_COMMAND) == true) {
+            val command = launchIntent.getStringExtra(EXTRA_WAKE_COMMAND).orEmpty()
+            message.post {
+                message.setText(command)
+                sendMessage()
+            }
+        } else if (launchIntent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true) {
             message.post { startVoiceInput() }
         }
     }
@@ -516,12 +658,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             updateDrivingButton()
             return
         }
-        val key = getSharedPreferences("jarvis", MODE_PRIVATE)
-            .getString("picovoice_key", "").orEmpty().trim()
-        if (key.isBlank()) {
-            Toast.makeText(this, "Enter your Picovoice AccessKey first.", Toast.LENGTH_LONG).show()
-            return
-        }
         if (!hasDrivingPermissions()) {
             val required = mutableListOf(Manifest.permission.RECORD_AUDIO)
             if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -548,7 +684,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun shouldStartWakeWordAutomatically(): Boolean {
         val preferences = getSharedPreferences("jarvis", MODE_PRIVATE)
         return preferences.getBoolean("auto_wake_enabled", true) &&
-            preferences.getString("picovoice_key", "").orEmpty().isNotBlank() &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
 
@@ -746,6 +881,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     companion object {
         const val EXTRA_AUTO_LISTEN = "AUTO_LISTEN"
+        const val EXTRA_WAKE_COMMAND = "WAKE_COMMAND"
         private const val MAX_CHAT_MESSAGES = 6
         private const val UTTERANCE_ID = "jarvis-reply"
         private const val REQUEST_AUDIO = 100
@@ -764,3 +900,8 @@ Reply ONLY with valid JSON using ONE of these formats:
 Use an action only when requested; otherwise return a short speech reply."""
     }
 }
+
+private class HttpRequestException(
+    val statusCode: Int,
+    val reason: String
+) : Exception(reason)

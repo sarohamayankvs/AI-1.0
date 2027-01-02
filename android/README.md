@@ -4,7 +4,20 @@ Jarvis Mobile runs its assistant logic on the phone. It sends text or speech-rec
 
 ## Configure
 
-Install the APK, open Jarvis Mobile, and enter your Groq (`gsk_...`) or Gemini (`AIza...`) API key. Without a cloud key, offline rules still work; Android's speech-recognition provider may itself require connectivity. To use the "Jarvis" wake word, enter a Picovoice AccessKey, grant microphone and notification permissions, and enable Driving Mode. Android may also ask whether the app can ignore battery optimizations.
+Install the APK, open Jarvis Mobile, enter any non-empty Groq or Gemini API key, then tap **Save & Verify Key** to test the native Gemini API connection. Gemini keys beginning with `AQ.` and `AIza` are both accepted. Without a cloud key, offline rules still work; Android's speech-recognition provider may itself require connectivity. Grant microphone and notification permissions, then enable Driving Mode for offline sherpa-onnx wake-word spotting. Android may also ask whether the app can ignore battery optimizations.
+
+## Offline voice models
+
+Put model files under `android/app/src/main/assets/` with these exact names:
+
+- `kws/encoder.onnx`
+- `kws/decoder.onnx`
+- `kws/joiner.onnx`
+- `kws/tokens.txt`
+- `kws/keywords.txt` (the repository includes the requested `HEY_JARVIS` and `JARVIS` entries)
+- `vad/silero_vad.onnx`
+
+Optional fully offline command transcription uses `asr/encoder.onnx`, `asr/decoder.onnx`, `asr/joiner.onnx`, and `asr/tokens.txt`. If those ASR files are not included, Jarvis uses Android's speech-recognition activity after spotting the wake word. The wake-word, VAD, and optional ASR models must be compatible sherpa-onnx models (the transducer paths in this app expect Zipformer2 models).
 
 Enable Full Control in Android Accessibility settings to allow in-app text entry and WhatsApp's Send-button automation. Calls and contact-based WhatsApp actions require Contacts permission; placing a call also requires Phone permission. Calls use Android's direct-call intent.
 
