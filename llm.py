@@ -1,5 +1,5 @@
-import os
 import json
+import os
 import urllib.request
 from datetime import datetime
 import ollama
@@ -8,9 +8,18 @@ OLLAMA_MODEL = "qwen2.5:3b"
 ollama_client = ollama.Client(timeout=20.0)
 
 # Optional backup cloud keys for PC (used only if Ollama is closed)
-GROQ_KEYS = ["YOUR_GROQ_KEY_1", "YOUR_GROQ_KEY_2"]
-GEMINI_KEYS = ["YOUR_GEMINI_KEY_1"]
+GROQ_KEYS = [
+    k for k in [os.getenv("GROQ_KEY_1", "YOUR_GROQ_KEY_1"), os.getenv("GROQ_KEY_2", "YOUR_GROQ_KEY_2")]
+    if k
+]
+GEMINI_KEYS = [
+    k for k in [os.getenv("GEMINI_KEY_1", "YOUR_GEMINI_KEY_1")]
+    if k
+]
 GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 SYSTEM_PROMPT = """You are JARVIS, Mr. Mayank's AI assistant.
 Reply ONLY with valid JSON using ONE of these formats:
@@ -36,12 +45,18 @@ Reply ONLY with valid JSON using ONE of these formats:
 
 chat_history = [{"role": "system", "content": SYSTEM_PROMPT}]
 
+
+def _clean_secret(value: str) -> str:
+    return (value or "").strip().replace("\r", "").replace("\n", "")
+
+
 def is_ollama_running() -> bool:
     try:
         ollama_client.list()
         return True
     except Exception:
         return False
+
 
 def warmup():
     if is_ollama_running():
@@ -57,54 +72,120 @@ def warmup():
         except Exception as e:
             print("Warmup warning:", e)
 
+
 def _call_groq(api_key: str, model: str, messages: list) -> str:
+    clean_key = _clean_secret(api_key)
+    if not clean_key:
+        raise ValueError("Empty Groq API key")
+
     req = urllib.request.Request(
         "https://api.groq.com/openai/v1/chat/completions",
         data=json.dumps({
             "model": model,
             "messages": messages,
             "response_format": {"type": "json_object"},
-            "temperature": 0.1
+            "temperature": 0.1,
         }).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        headers={
+            "Authorization": f"Bearer {clean_key}",
+            "Content-Type": "application/json",
+        },
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"].strip()
+        return (
+            json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
+            .strip()
+        )
+
+
+def _extract_interaction_text(data: dict) -> str:
+    # Current Interactions API schema uses `steps`
+    for step in reversed(data.get("steps", [])):
+        if step.get("type") in ("model_output", "text") and step.get("text"):
+            return step["text"].strip()
+        content = step.get("content")
+        if isinstance(content, list):
+            for part in reversed(content):
+                if isinstance(part, dict) and part.get("text"):
+                    return part["text"].strip()
+
+    # Fallback check for compatibility if an older payload shape is returned
+    for item in reversed(data.get("outputs", [])):
+        if item.get("type") == "text" and item.get("text"):
+            return item["text"].strip()
+
+    if isinstance(data.get("output_text"), str) and data["output_text"].strip():
+        return data["output_text"].strip()
+
+    raise ValueError(f"Unexpected Interactions response format: {data}")
+
 
 def _call_gemini(api_key: str, messages: list) -> str:
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.0-flash:generateContent?key={api_key}"
-    )
-    prompt_text = "\n".join([f"{m['role'].upper()}: {m['content']}" for m in messages])
+    clean_key = _clean_secret(api_key)
+    if not clean_key:
+        raise ValueError("Empty Gemini API key")
+
+    system_parts = [m["content"] for m in messages if m.get("role") == "system"]
+    conversation_lines = [
+        f"{m['role'].upper()}: {m['content']}"
+        for m in messages
+        if m.get("role") != "system"
+    ]
+
+    payload = {
+        "model": GEMINI_MODEL,
+        "input": "\n".join(conversation_lines),
+        "store": False,
+        "response_format": {"type": "text", "mime_type": "application/json"},
+    }
+    if system_parts:
+        payload["system_instruction"] = "\n".join(system_parts)
+
     req = urllib.request.Request(
-        url,
-        data=json.dumps({
-            "contents": [{"parts": [{"text": prompt_text}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1}
-        }).encode("utf-8"),
-        headers={"Content-Type": "application/json"}
+        GEMINI_INTERACTIONS_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "x-goog-api-key": clean_key,
+            "Content-Type": "application/json",
+        },
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"].strip()
+        data = json.loads(resp.read().decode("utf-8"))
+    return _extract_interaction_text(data)
+
 
 def _offline_fallback(user_text: str) -> dict:
     """Instant offline fallback if Ollama and all cloud API keys are unavailable."""
     t = user_text.lower().strip()
     if "time" in t:
-        return {"type": "speech", "reply": f"The current time is {datetime.now().strftime('%I:%M %p')}, Mr. Mayank."}
+        return {
+            "type": "speech",
+            "reply": f"The current time is {datetime.now().strftime('%I:%M %p')}, Mr. Mayank.",
+        }
     if "date" in t or "today" in t:
-        return {"type": "speech", "reply": f"Today is {datetime.now().strftime('%A, %B %d, %Y')}."}
+        return {
+            "type": "speech",
+            "reply": f"Today is {datetime.now().strftime('%A, %B %d, %Y')}.",
+        }
     if t.startswith("open "):
         app = t.replace("open ", "", 1).strip()
         return {"type": "action", "tool": "open_app", "args": {"app_name": app}}
     if "youtube" in t or t.startswith("play "):
-        topic = t.replace("play", "").replace("on youtube", "").replace("youtube", "").strip()
+        topic = (
+            t.replace("play", "")
+            .replace("on youtube", "")
+            .replace("youtube", "")
+            .strip()
+        )
         return {"type": "action", "tool": "play_youtube", "args": {"topic": topic or "music"}}
     if t.startswith("call "):
         contact = t.replace("call ", "", 1).strip()
         return {"type": "action", "tool": "make_call", "args": {"contact_name": contact}}
-    return {"type": "speech", "reply": "My cloud brains are offline right now, Mr. Mayank, but I can still open apps, play YouTube, make calls, or tell the time."}
+    return {
+        "type": "speech",
+        "reply": "My cloud brains are offline right now, Mr. Mayank, but I can still open apps, play YouTube, make calls, or tell the time.",
+    }
+
 
 def think(user_text: str) -> dict:
     chat_history.append({"role": "user", "content": user_text})
@@ -127,25 +208,29 @@ def think(user_text: str) -> dict:
         except Exception as e:
             print("Ollama error, failing over:", e)
 
-    # 2. Groq Keys + High-Limit Model Fallback
+    # 2. Groq Keys + Llama Model Fallback
     if not raw_content:
         for model in GROQ_MODELS:
             for key in GROQ_KEYS:
-                if key.startswith("YOUR_"): continue
+                clean_key = _clean_secret(key)
+                if not clean_key or clean_key.startswith("YOUR_"):
+                    continue
                 try:
-                    raw_content = _call_groq(key, model, chat_history)
+                    raw_content = _call_groq(clean_key, model, chat_history)
                     break
                 except Exception:
                     continue
             if raw_content:
                 break
 
-    # 3. Gemini Keys Fallback
+    # 3. Gemini Keys Fallback (Interactions API)
     if not raw_content:
         for key in GEMINI_KEYS:
-            if key.startswith("YOUR_"): continue
+            clean_key = _clean_secret(key)
+            if not clean_key or clean_key.startswith("YOUR_"):
+                continue
             try:
-                raw_content = _call_gemini(key, chat_history)
+                raw_content = _call_gemini(clean_key, chat_history)
                 break
             except Exception:
                 continue
