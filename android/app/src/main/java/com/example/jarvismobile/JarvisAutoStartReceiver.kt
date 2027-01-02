@@ -9,8 +9,7 @@ import android.util.Log
 class JarvisAutoStartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val preferences = context.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
-        val key = preferences.getString("picovoice_key", "").orEmpty().trim()
-        if (key.isBlank() || !preferences.getBoolean("auto_wake_enabled", true)) return
+        if (!preferences.getBoolean("auto_wake_enabled", true)) return
 
         try {
             val serviceIntent = Intent(context, JarvisWakeWordService::class.java)
